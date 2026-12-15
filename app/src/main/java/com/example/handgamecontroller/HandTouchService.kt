@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.util.Size
 import android.view.accessibility.AccessibilityEvent
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -23,9 +24,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
-import android.util.Size
 import java.util.concurrent.Executors
-import kotlin.math.abs
 import kotlin.math.hypot
 
 class HandTouchService : AccessibilityService(), LifecycleOwner {
@@ -35,18 +34,38 @@ class HandTouchService : AccessibilityService(), LifecycleOwner {
 
     private var handLandmarker: HandLandmarker? = null
     private val cameraExecutor = Executors.newSingleThreadExecutor()
-    private val gestureThread = HandlerThread("GestureDispatchThread").apply { start() }
+    private val gestureThread = HandlerThread("GestureThread").apply { start() }
     private val gestureHandler = Handler(gestureThread.looper)
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // إحداثيات الشاشة المعايرة من صور التخطيط واللعب
+    private val joyCenterXRatio = 0.21f
+    private val joyCenterYRatio = 0.73f
+    private val joyMoveStepRatio = 0.11f
+
+    private val scopeBtnXRatio = 0.75f
+    private val scopeBtnYRatio = 0.21f
+
+    private val enterVehicleBtnXRatio = 0.92f
+    private val enterVehicleBtnYRatio = 0.45f
+
+    private val weaponMenuXRatio = 0.06f
+    private val weaponMenuYRatio = 0.51f
+
+    private val attackBtnXRatio = 0.91f
+    private val attackBtnYRatio = 0.65f
+
+    private val cameraAreaXRatio = 0.65f
+    private val cameraAreaYRatio = 0.50f
 
     private var lastMoveTime = 0L
     private var lastTapTime = 0L
     private var lastCameraTime = 0L
+    private var lastWeaponSelectTime = 0L
 
     private var prevRightX: Float? = null
     private var prevRightY: Float? = null
-    private var weaponMode = false
-    private var lastWeaponTapTime = 0L
+    private var weaponSelectionActive = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -66,9 +85,9 @@ class HandTouchService : AccessibilityService(), LifecycleOwner {
             .setBaseOptions(baseOptions)
             .setRunningMode(RunningMode.LIVE_STREAM)
             .setNumHands(2)
-            .setMinHandDetectionConfidence(0.45f)
-            .setMinHandPresenceConfidence(0.45f)
-            .setMinTrackingConfidence(0.45f)
+            .setMinHandDetectionConfidence(0.4f)
+            .setMinHandPresenceConfidence(0.4f)
+            .setMinTrackingConfidence(0.4f)
             .setResultListener { result, _ ->
                 val allLandmarks = result.landmarks()
                 if (allLandmarks.isEmpty()) {
@@ -110,113 +129,101 @@ class HandTouchService : AccessibilityService(), LifecycleOwner {
     }
 
     private fun handleLeftHand(lm: List<NormalizedLandmark>, now: Long) {
-        val p = prefs()
         val w = resources.displayMetrics.widthPixels.toFloat()
         val h = resources.displayMetrics.heightPixels.toFloat()
 
-        val joyX = p.getFloat("joy_x", 0.18f) * w
-        val joyY = p.getFloat("joy_y", 0.75f) * h
-        val joyStep = h * 0.11f
+        val cx = w * joyCenterXRatio
+        val cy = h * joyCenterYRatio
+        val step = h * joyMoveStepRatio
 
         val indexCurled = isFingerCurled(lm, 8, 6)
         val middleCurled = isFingerCurled(lm, 12, 10)
         val pinkyCurled = isFingerCurled(lm, 20, 18)
 
-        // 1. ثني الخنصر: إظهار قائمة الأسلحة
-        if (pinkyCurled && !indexCurled && !middleCurled && now - lastTapTime > 420) {
+        // ثني الخنصر: إظهار قائمة الأسلحة
+        if (pinkyCurled && !indexCurled && !middleCurled && now - lastTapTime > 380) {
             lastTapTime = now
-            weaponMode = true
-            val wx = p.getFloat("weapon_x", 0.50f) * w
-            val wy = p.getFloat("weapon_y", 0.50f) * h
-            postTap(wx, wy, 90L)
+            weaponSelectionActive = true
+            postTap(w * weaponMenuXRatio, h * weaponMenuYRatio, 85L)
             return
         }
 
-        // 2. ثني السبابة والوسطى معاً: دخول السيارة
-        if (indexCurled && middleCurled && now - lastTapTime > 450) {
+        // ثني السبابة والوسطى معاً: دخول السيارة
+        if (indexCurled && middleCurled && now - lastTapTime > 420) {
             lastTapTime = now
-            val vx = p.getFloat("vehicle_x", 0.88f) * w
-            val vy = p.getFloat("vehicle_y", 0.50f) * h
-            postTap(vx, vy, 90L)
+            postTap(w * enterVehicleBtnXRatio, h * enterVehicleBtnYRatio, 85L)
             return
         }
 
-        // 3. ثني السبابة فقط: تشغيل السكوب
-        if (indexCurled && !middleCurled && now - lastTapTime > 350) {
+        // ثني السبابة فقط: تشغيل السكوب
+        if (indexCurled && !middleCurled && now - lastTapTime > 320) {
             lastTapTime = now
-            val sx = p.getFloat("scope_x", 0.88f) * w
-            val sy = p.getFloat("scope_y", 0.30f) * h
-            postTap(sx, sy, 90L)
+            postTap(w * scopeBtnXRatio, h * scopeBtnYRatio, 85L)
             return
         }
 
-        // 4. الإبهام: للأعلى للمشي للأمام، وللأسفل للتراجع
+        // الإبهام: للأعلى للمشي للأمام، وللأسفل للتراجع
         val thumbTip = lm[4]
         val thumbMcp = lm[2]
         val diffY = thumbTip.y() - thumbMcp.y()
 
-        if (now - lastMoveTime > 95) {
-            if (diffY < -0.038f) {
+        if (now - lastMoveTime > 85) {
+            if (diffY < -0.035f) {
                 lastMoveTime = now
-                postSwipe(joyX, joyY, joyX, joyY - joyStep, 95L)
-            } else if (diffY > 0.038f) {
+                postSwipe(cx, cy, cx, cy - step, 85L)
+            } else if (diffY > 0.035f) {
                 lastMoveTime = now
-                postSwipe(joyX, joyY, joyX, joyY + joyStep, 95L)
+                postSwipe(cx, cy, cx, cy + step, 85L)
             }
         }
     }
 
     private fun handleRightHand(lm: List<NormalizedLandmark>, now: Long) {
-        val p = prefs()
         val w = resources.displayMetrics.widthPixels.toFloat()
         val h = resources.displayMetrics.heightPixels.toFloat()
 
         val indexCurled = isFingerCurled(lm, 8, 6)
         val palm = lm[9]
 
-        // وضع اختيار السلاح بعد فتح القائمة باليد اليسرى
-        if (weaponMode) {
+        // اختيار وتغيير السلاح بعد فتح القائمة باليد اليسرى
+        if (weaponSelectionActive) {
             val targetX = (palm.x().coerceIn(0.15f, 0.85f)) * w
             val targetY = (palm.y().coerceIn(0.15f, 0.85f)) * h
-            if (now - lastWeaponTapTime > 180) {
-                lastWeaponTapTime = now
-                postTap(targetX, targetY, 80L)
+            if (now - lastWeaponSelectTime > 170) {
+                lastWeaponSelectTime = now
+                postTap(targetX, targetY, 75L)
             }
-            if (indexCurled && now - lastTapTime > 320) {
-                weaponMode = false
+            if (indexCurled && now - lastTapTime > 300) {
+                weaponSelectionActive = false
                 lastTapTime = now
-                val ax = p.getFloat("attack_x", 0.85f) * w
-                val ay = p.getFloat("attack_y", 0.72f) * h
-                postTap(ax, ay, 95L)
+                postTap(w * attackBtnXRatio, h * attackBtnYRatio, 85L)
             }
             return
         }
 
-        // ثني السبابة في اليد اليمنى: هجوم / ضرب
-        if (indexCurled && now - lastTapTime > 160) {
+        // ثني السبابة في اليد اليمنى: هجوم / إطلاق نار
+        if (indexCurled && now - lastTapTime > 140) {
             lastTapTime = now
-            val ax = p.getFloat("attack_x", 0.85f) * w
-            val ay = p.getFloat("attack_y", 0.72f) * h
-            postTap(ax, ay, 95L)
+            postTap(w * attackBtnXRatio, h * attackBtnYRatio, 85L)
             return
         }
 
-        // تحريك اليد اليمنى: تحريك الشاشة / الكاميرا بسرعة وسلاسة
+        // تحريك اليد اليمنى: تحريك الكاميرا / الشاشة
         val oldX = prevRightX
         val oldY = prevRightY
         prevRightX = palm.x()
         prevRightY = palm.y()
 
-        if (oldX != null && oldY != null && now - lastCameraTime > 75) {
-            val dx = (palm.x() - oldX) * w * 1.8f
-            val dy = (palm.y() - oldY) * h * 1.8f
-            if (hypot(dx.toDouble(), dy.toDouble()) > 12.0) {
+        if (oldX != null && oldY != null && now - lastCameraTime > 65) {
+            val dx = (palm.x() - oldX) * w * 1.9f
+            val dy = (palm.y() - oldY) * h * 1.9f
+            if (hypot(dx.toDouble(), dy.toDouble()) > 10.0) {
                 lastCameraTime = now
-                val camCenterX = p.getFloat("cam_x", 0.72f) * w
-                val camCenterY = p.getFloat("cam_y", 0.45f) * h
-                val endX = (camCenterX + dx).coerceIn(w * 0.45f, w * 0.96f)
-                val endY = (camCenterY + dy).coerceIn(h * 0.10f, h * 0.90f)
-                postSwipe(camCenterX, camCenterY, endX, endY, 80L)
+                val startX = w * cameraAreaXRatio
+                val startY = h * cameraAreaYRatio
+                val endX = (startX + dx).coerceIn(w * 0.45f, w * 0.96f)
+                val endY = (startY + dy).coerceIn(h * 0.12f, h * 0.88f)
+                postSwipe(startX, startY, endX, endY, 70L)
             }
         }
     }
